@@ -126,6 +126,27 @@ describe('CmsClient', () => {
     });
   });
 
+  it('sends the host-signed acting token from the forwarded CMS user', async () => {
+    const seen: Array<Record<string, string>> = [];
+    const cms = new CmsClient({
+      cmsUrl: 'https://cms.test',
+      pluginSecret: 'shared-secret',
+      pluginId: 'events',
+      fetcher: ((_input: RequestInfo | URL, init?: RequestInit) => {
+        seen.push(init?.headers as Record<string, string>);
+        return Promise.resolve(Response.json({ ok: true }));
+      }) as typeof fetch,
+    });
+    const user = parseCmsUser(JSON.stringify({ id: '7', role: 'editor', acting_token: 'v1.7.-.9.abc' }));
+    expect(user.actingToken).toBe('v1.7.-.9.abc');
+
+    await cms.withActingUser(user).request('POST', '/optional/action');
+    await cms.request('POST', '/optional/action');
+    expect(seen[0]['x-acting-user-token']).toBe('v1.7.-.9.abc');
+    expect(seen[1]['x-acting-user-token']).toBeUndefined();
+    expect(cms.withActingUser(parseCmsUser(JSON.stringify({ id: '7' })))).toBe(cms);
+  });
+
   it('serializes multi-value pointer filters for list calls', async () => {
     let requestUrl = '';
     const fetcher = ((input: RequestInfo | URL): Promise<Response> => {

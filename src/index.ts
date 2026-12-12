@@ -69,6 +69,12 @@ export interface CmsClientOptions {
   pluginSecret?: string;
   pluginId: string;
   fetcher?: typeof fetch;
+  /**
+   * Host-signed proof of the user this client acts for (`acting_token` in
+   * x-cms-user). Sent as x-acting-user-token on every call so the CMS can
+   * verify who pays and is attributed. Prefer `withActingUser`.
+   */
+  actingToken?: string;
 }
 
 export type CmsRequestMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -176,6 +182,9 @@ export interface CmsUser {
   email?: string;
   name?: string;
   role?: string;
+  /** Host-signed proof of this user, valid for a short time. Pass the user to
+   * `CmsClient.withActingUser` rather than reading this directly. */
+  actingToken?: string;
 }
 
 export class CmsApiError extends Error {
@@ -205,6 +214,8 @@ export class CmsClient implements CmsApiTransport {
   private readonly secret: string;
   private readonly pluginId: string;
   private readonly fetcher: typeof fetch;
+  private readonly rawFetcher: typeof fetch | undefined;
+  private readonly actingToken: string | undefined;
 
   constructor(init: CmsClientEnv, pluginId: string);
   constructor(init: CmsClientOptions);
@@ -219,10 +230,29 @@ export class CmsClient implements CmsApiTransport {
     this.base = options.cmsUrl.replace(/\/+$/, '');
     this.secret = options.pluginSecret;
     this.pluginId = options.pluginId;
+    this.actingToken = 'actingToken' in options && options.actingToken ? options.actingToken : undefined;
     const fetcher = 'fetcher' in options && options.fetcher ? options.fetcher : undefined;
+    this.rawFetcher = fetcher;
     this.fetcher = fetcher
       ? (input, init) => fetcher.call(globalThis, input, init)
       : (input, init) => globalThis.fetch(input, init);
+  }
+
+  /**
+   * A client that acts for `user`, the CMS user forwarded in x-cms-user (see
+   * `parseCmsUser`). Every call carries the host-signed token, so the CMS
+   * charges and attributes that user, and refuses an actingUserId naming
+   * someone else. Without a token it returns this client unchanged.
+   */
+  withActingUser(user: CmsUser): CmsClient {
+    if (!user.actingToken) return this;
+    return new CmsClient({
+      cmsUrl: this.base,
+      pluginSecret: this.secret,
+      pluginId: this.pluginId,
+      fetcher: this.rawFetcher,
+      actingToken: user.actingToken,
+    });
   }
 
   /** Builds one authenticated request to the host's plugin API. */
@@ -240,6 +270,7 @@ export class CmsClient implements CmsApiTransport {
       headers: {
         'x-plugin-secret': this.secret,
         'x-plugin-id': this.pluginId,
+        ...(this.actingToken ? { 'x-acting-user-token': this.actingToken } : {}),
         ...(actingUserId !== undefined && actingUserId !== null ? { 'x-acting-user-id': String(actingUserId) } : {}),
         ...(contentType !== undefined ? { 'content-type': contentType } : {}),
       },
@@ -535,6 +566,7 @@ export function parseCmsUser(header: string | null): CmsUser {
       email: typeof parsed.email === 'string' ? parsed.email : undefined,
       name: typeof parsed.name === 'string' ? parsed.name : undefined,
       role: typeof parsed.role === 'string' ? parsed.role : undefined,
+      ...(typeof parsed.acting_token === 'string' && parsed.acting_token ? { actingToken: parsed.acting_token } : {}),
     };
   } catch {
     return {};
