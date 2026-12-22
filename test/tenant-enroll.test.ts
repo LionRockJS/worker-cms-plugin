@@ -6,6 +6,7 @@ import {
   handleTenantEnroll,
   handleTenantRevoke,
   tenantById,
+  tenantClientEnv,
   type TenantConfig,
 } from '../src/tenants';
 
@@ -64,7 +65,7 @@ beforeEach(() => {
 
 describe('handleTenantEnroll', () => {
   it('stores a tenant after the ticket is redeemed at the claimed origin', async () => {
-    const env = { TENANTS: fakeKv() };
+    const env = { TENANTS: fakeKv(), TENANT_ENROLL_ORIGINS: CMS };
     const fetcher = hostFetcher();
     const response = await handleTenantEnroll(
       enrollRequest({ tenant: CMS, plugin_id: PLUGIN_ID, ticket: TICKET }),
@@ -81,92 +82,42 @@ describe('handleTenantEnroll', () => {
     expect(fetcher).toHaveBeenCalledWith(`${CMS}/__cms/tenant/claim`, expect.objectContaining({ redirect: 'manual' }));
   });
 
-  it('copies declared plugin env vars into a new tenant record', async () => {
-    const env = {
-      TENANTS: fakeKv(),
-      GITHUB_APP_ID: '123456',
-      GITHUB_APP_SLUG: 'theme-editor',
-      GITHUB_APP_CLIENT_ID: 'Iv1.client',
-      GITHUB_APP_CLIENT_SECRET: 'client-secret',
-    };
+  it('never copies plugin settings into a tenant record or lets the tenant read them', async () => {
+    const env = { TENANTS: fakeKv(), TENANT_ENROLL_ORIGINS: CMS, MS_CLIENT_SECRET: 'operator-secret' };
     const response = await handleTenantEnroll(
-      enrollRequest({ tenant: CMS, plugin_id: PLUGIN_ID, ticket: TICKET }),
-      env,
-      {
-        pluginId: PLUGIN_ID,
-        tenantVars: [
-          'GITHUB_APP_ID',
-          'GITHUB_APP_SLUG',
-          'GITHUB_APP_CLIENT_ID',
-          'GITHUB_APP_CLIENT_SECRET',
-        ],
-        fetcher: hostFetcher(),
-      },
-    );
-
-    expect(response.status).toBe(200);
-    expect((await tenantById(env, CMS))?.vars).toEqual({
-      GITHUB_APP_ID: '123456',
-      GITHUB_APP_SLUG: 'theme-editor',
-      GITHUB_APP_CLIENT_ID: 'Iv1.client',
-      GITHUB_APP_CLIENT_SECRET: 'client-secret',
-    });
-  });
-
-  it('copies manifest-declared vars supplied by the CMS enrollment request', async () => {
-    const env = {
-      TENANTS: fakeKv(),
-      GITHUB_APP_ID: '123456',
-      GITHUB_APP_SLUG: 'theme-editor',
-      GITHUB_APP_CLIENT_ID: 'Iv1.client',
-      GITHUB_APP_SECRET: 'client-secret',
-    };
-    const response = await handleTenantEnroll(
-      enrollRequest({
-        tenant: CMS,
-        plugin_id: PLUGIN_ID,
-        ticket: TICKET,
-        tenant_vars: [
-          'GITHUB_APP_ID',
-          'GITHUB_APP_SLUG',
-          'GITHUB_APP_CLIENT_ID',
-          'GITHUB_APP_SECRET',
-        ],
-      }),
+      enrollRequest({ tenant: CMS, plugin_id: PLUGIN_ID, ticket: TICKET, tenant_vars: ['MS_CLIENT_SECRET'] }),
       env,
       { pluginId: PLUGIN_ID, fetcher: hostFetcher() },
     );
-
     expect(response.status).toBe(200);
-    expect((await tenantById(env, CMS))?.vars).toEqual({
-      GITHUB_APP_ID: '123456',
-      GITHUB_APP_SLUG: 'theme-editor',
-      GITHUB_APP_CLIENT_ID: 'Iv1.client',
-      GITHUB_APP_SECRET: 'client-secret',
-    });
+    expect(env.TENANTS.store.get(`tenant:${CMS}`)).not.toContain('operator-secret');
+
+    const config = await handleTenantConfig(
+      new Request('https://plugin.example.com/__plugin/tenants/config', { headers: { 'x-cms-tenant': CMS, 'x-plugin-secret': SECRET } }),
+      env,
+      { tenantVars: ['MS_CLIENT_SECRET'] },
+    );
+    expect(await config.json()).toEqual({ ok: true, tenant: CMS, vars: { MS_CLIENT_SECRET: '' }, configured: [] });
+    // The plugin itself still works with its own setting for this tenant.
+    const tenant = (await tenantById(env, CMS))!;
+    expect(tenantClientEnv(env, tenant).MS_CLIENT_SECRET).toBe('operator-secret');
   });
 
-  it('ignores missing, malformed, and reserved declared vars', async () => {
-    const env = {
-      TENANTS: fakeKv(),
-      GITHUB_APP_ID: '123456',
-      PLUGIN_SECRET: 'do-not-copy',
-    };
-    await handleTenantEnroll(
+  it('refuses a new origin when no allowlist is set, without calling it', async () => {
+    const env = { TENANTS: fakeKv() };
+    const fetcher = hostFetcher();
+    const response = await handleTenantEnroll(
       enrollRequest({ tenant: CMS, plugin_id: PLUGIN_ID, ticket: TICKET }),
       env,
-      {
-        pluginId: PLUGIN_ID,
-        tenantVars: ['GITHUB_APP_ID', 'MISSING_VAR', 'github_app_id', 'PLUGIN_SECRET'],
-        fetcher: hostFetcher(),
-      },
+      { pluginId: PLUGIN_ID, fetcher },
     );
-
-    expect((await tenantById(env, CMS))?.vars).toEqual({ GITHUB_APP_ID: '123456' });
+    expect(response.status).toBe(403);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await tenantById(env, CMS)).toBeNull();
   });
 
   it('stores nothing when the claimed origin has no matching ticket', async () => {
-    const env = { TENANTS: fakeKv() };
+    const env = { TENANTS: fakeKv(), TENANT_ENROLL_ORIGINS: CMS };
     const response = await handleTenantEnroll(
       enrollRequest({ tenant: CMS, plugin_id: PLUGIN_ID, ticket: 'c'.repeat(64) }),
       env,
@@ -198,7 +149,7 @@ describe('handleTenantEnroll', () => {
   });
 
   it('rejects a claim response that repoints cms_url at another origin', async () => {
-    const env = { TENANTS: fakeKv() };
+    const env = { TENANTS: fakeKv(), TENANT_ENROLL_ORIGINS: CMS };
     const response = await handleTenantEnroll(
       enrollRequest({ tenant: CMS, plugin_id: PLUGIN_ID, ticket: TICKET }),
       env,
@@ -251,7 +202,6 @@ describe('handleTenantEnroll', () => {
       env,
       {
         pluginId: PLUGIN_ID,
-        tenantVars: ['GITHUB_APP_ID', 'GITHUB_APP_SLUG'],
         fetcher: hostFetcher(),
       },
     );
@@ -264,11 +214,11 @@ describe('handleTenantEnroll', () => {
     expect(tenant?.publicBaseUrl).toBe('https://rsvp.example.com');
     expect(tenant?.vars.EMAIL_FROM).toBe('events@example.com');
     expect(tenant?.vars.GITHUB_APP_ID).toBe('tenant-specific-id');
-    expect(tenant?.vars.GITHUB_APP_SLUG).toBe('theme-editor');
+    expect(tenant?.vars.GITHUB_APP_SLUG).toBeUndefined();
   });
 
   it('refuses new tenants past the configured cap', async () => {
-    const env = { TENANTS: fakeKv({ 'tenant:https://a.example.com': { secret: 'x' } }) };
+    const env = { TENANTS: fakeKv({ 'tenant:https://a.example.com': { secret: 'x' } }), TENANT_ENROLL_ORIGINS: CMS };
     const response = await handleTenantEnroll(
       enrollRequest({ tenant: CMS, plugin_id: PLUGIN_ID, ticket: TICKET }),
       env,
@@ -372,7 +322,7 @@ describe('handleTenantConfig', () => {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
-  it('returns only declared variables for the authenticated tenant', async () => {
+  it('says which declared variables are set, never their values', async () => {
     const env = {
       TENANTS: fakeKv({
         [`tenant:${CMS}`]: {
@@ -392,11 +342,12 @@ describe('handleTenantConfig', () => {
     expect(await response.json()).toEqual({
       ok: true,
       tenant: CMS,
-      vars: { GITHUB_APP_ID: '123', GITHUB_APP_SECRET: '' },
+      vars: { GITHUB_APP_ID: '', GITHUB_APP_SECRET: '' },
+      configured: ['GITHUB_APP_ID'],
     });
   });
 
-  it('updates declared variables, clears null or blank values, and preserves others', async () => {
+  it('updates declared variables, clears named ones, and preserves others', async () => {
     const kv = fakeKv({
       [`tenant:${CMS}`]: {
         secret: SECRET,
@@ -409,7 +360,7 @@ describe('handleTenantConfig', () => {
       configRequest(
         'PUT',
         { 'x-cms-tenant': CMS, 'x-plugin-secret': SECRET },
-        { vars: { GITHUB_APP_ID: 'new-id', GITHUB_APP_SECRET: null } },
+        { vars: { GITHUB_APP_ID: 'new-id' }, clear: ['GITHUB_APP_SECRET'] },
       ),
       { TENANTS: kv },
       { tenantVars: ['GITHUB_APP_ID', 'GITHUB_APP_SECRET'] },
@@ -419,7 +370,8 @@ describe('handleTenantConfig', () => {
     expect(await response.json()).toEqual({
       ok: true,
       tenant: CMS,
-      vars: { GITHUB_APP_ID: 'new-id', GITHUB_APP_SECRET: '' },
+      vars: { GITHUB_APP_ID: '', GITHUB_APP_SECRET: '' },
+      configured: ['GITHUB_APP_ID'],
     });
     const stored = JSON.parse(kv.store.get(`tenant:${CMS}`) ?? '{}') as TenantConfig;
     expect(stored).toMatchObject({
@@ -428,6 +380,26 @@ describe('handleTenantConfig', () => {
       vars: { GITHUB_APP_ID: 'new-id', GITHUB_TOKEN: 'keep-me' },
     });
     expect(stored.vars?.GITHUB_APP_SECRET).toBeUndefined();
+  });
+
+  it('keeps stored values when a form that could not show them submits blanks', async () => {
+    const kv = fakeKv({ [`tenant:${CMS}`]: { secret: SECRET, vars: { GITHUB_APP_SECRET: 'old-secret' } } });
+    for (const vars of [{ GITHUB_APP_SECRET: null }, { GITHUB_APP_SECRET: '' }]) {
+      const response = await handleTenantConfig(
+        configRequest('PUT', { 'x-cms-tenant': CMS, 'x-plugin-secret': SECRET }, { vars }),
+        { TENANTS: kv },
+        { tenantVars: ['GITHUB_APP_SECRET'] },
+      );
+      expect(response.status).toBe(200);
+    }
+    expect(JSON.parse(kv.store.get(`tenant:${CMS}`)!).vars).toEqual({ GITHUB_APP_SECRET: 'old-secret' });
+
+    const undeclared = await handleTenantConfig(
+      configRequest('PUT', { 'x-cms-tenant': CMS, 'x-plugin-secret': SECRET }, { vars: {}, clear: ['SIGN_KEY'] }),
+      { TENANTS: kv },
+      { tenantVars: ['GITHUB_APP_SECRET'] },
+    );
+    expect(undeclared.status).toBe(400);
   });
 
   it('rejects an undeclared variable and a wrong tenant secret', async () => {

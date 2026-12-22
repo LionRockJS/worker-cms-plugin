@@ -17,6 +17,7 @@ import type {
   CmsPageField,
   CmsPageListResult,
   CmsPageWithTags,
+  CmsProtocol,
   CmsPublishPagesResult,
   CmsSearchQuery,
   CmsSearchResult,
@@ -58,6 +59,13 @@ export {
   type PluginStateEnv,
   type PluginStateOptions,
 } from './state';
+
+/**
+ * Version of the host/plugin protocol this SDK speaks. Declare it in the
+ * manifest as `protocolVersion`, so a host that is too old refuses the plugin
+ * instead of failing later.
+ */
+export const PROTOCOL_VERSION = 1;
 
 export interface CmsClientEnv {
   CMS_URL?: string;
@@ -275,6 +283,8 @@ export class CmsClient implements CmsApiTransport {
         ...(contentType !== undefined ? { 'content-type': contentType } : {}),
       },
       body,
+      // Following one would hand x-plugin-secret to wherever it points.
+      redirect: 'manual',
     });
   }
 
@@ -374,6 +384,20 @@ export class CmsClient implements CmsApiTransport {
       'POST',
       path,
     );
+  }
+
+  /**
+   * The protocol version and optional modules the host supports. A host that
+   * predates the route speaks version 1 and does not say which modules it has,
+   * so `modules` is null: unknown, not none.
+   */
+  async getProtocol(): Promise<CmsProtocol> {
+    try {
+      return await this.request<CmsProtocol>('GET', '/protocol');
+    } catch (error) {
+      if (error instanceof CmsApiError && error.status === 404) return { version: 1, modules: null };
+      throw error;
+    }
   }
 
   async get(id: number, opts: { includeLiveStatus?: boolean } = {}): Promise<CmsPage> {

@@ -329,6 +329,15 @@ describe('view and request helpers', () => {
     expect(requirePluginSecret(new Request('https://plugin.test'), 'secret')?.status).toBe(403);
   });
 
+  it('never follows a redirect, which would carry the plugin secret with it', async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(null, { status: 307, headers: { location: 'https://elsewhere.example/' } }));
+    const cms = new CmsClient({ cmsUrl: 'https://cms.example.com', pluginSecret: 'secret', pluginId: 'events', fetcher: fetcher as unknown as typeof fetch });
+    await expect(cms.request('GET', '/pages?page_type=event')).rejects.toMatchObject({ status: 307 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls[0]?.[1]?.redirect).toBe('manual');
+  });
+
   it('builds no-store redirects', () => {
     const response = redirect('/admin/plugins/events', 303);
     expect(response.status).toBe(303);

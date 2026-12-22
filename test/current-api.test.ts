@@ -3,6 +3,7 @@ import {
   CmsApiError,
   CmsClient,
   type CmsPage,
+  PROTOCOL_VERSION,
   type CmsPageWithTags,
 } from '../src/index';
 
@@ -116,5 +117,24 @@ describe('current CMS page helpers', () => {
     expect(requests[0].headers.get('x-acting-user-id')).toBe('42');
     await expect(requests[1].json()).resolves.toEqual(selector);
     await expect(requests[2].json()).resolves.toEqual({ ids: [7] });
+  });
+});
+
+describe('protocol version', () => {
+  it('reads the version and modules the host states', async () => {
+    const protocol = { version: PROTOCOL_VERSION, modules: ['core', 'state'] };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json(protocol));
+    await expect(testClient(fetcher).getProtocol()).resolves.toEqual(protocol);
+    expect(String(fetcher.mock.calls[0][0])).toBe('https://cms.test/__cms/protocol');
+  });
+
+  it('treats a host without the route as version 1 with unknown modules', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response('404 Not Found', { status: 404 }));
+    await expect(testClient(fetcher).getProtocol()).resolves.toEqual({ version: 1, modules: null });
+  });
+
+  it('does not hide other failures', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ error: 'forbidden' }, { status: 403 }));
+    await expect(testClient(fetcher).getProtocol()).rejects.toMatchObject({ status: 403, code: 'forbidden' });
   });
 });

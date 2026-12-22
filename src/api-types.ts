@@ -190,3 +190,14 @@ export interface CmsFileUploadResult {
   key: string;
   size: number;
 }
+
+/** Optional parts of the protocol. Hosts may add names, so expect unknown ones. */
+export type CmsProtocolModule =
+  | 'core' | 'enrollment' | 'hooks' | 'publishing' | 'admin-ui' | 'editor-views'
+  | 'state' | 'sequences' | 'files' | 'limits' | 'credits' | 'audit-holds'
+  | (string & {});
+
+export interface CmsProtocol {
+  version: number;
+  modules: CmsProtocolModule[] | null;
+}

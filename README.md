@@ -25,6 +25,13 @@ Inspect `errors` on successful responses from `batchUpdatePages()`,
 the selector until `done` is true. Publication and
 `ingestPublishedSubmissions()` require the host's publishing feature.
 
+### Protocol version
+
+Declare `protocolVersion: PROTOCOL_VERSION` in the manifest. A host that does not
+support that version refuses the plugin. `getProtocol()` returns the host's
+version and modules, for example to check for `'credits'` before using it.
+`modules` is `null` when the host is too old to say.
+
 ### Plugin files
 
 Declare `filePrefixes` in the plugin manifest and approve the prefixes in
@@ -103,9 +110,7 @@ and neither grants anything by itself.
 
 How a request is authenticated with no secret in it:
 
-1. The CMS POSTs `{tenant, plugin_id, ticket}` and, when the manifest declares
-   them, a `tenant_vars` list containing variable names only. Nothing is stored
-   yet.
+1. The CMS POSTs `{tenant, plugin_id, ticket}`. Nothing is stored yet.
 2. The plugin calls `POST {tenant}/__cms/tenant/claim` to redeem the ticket —
    **the plugin picks the destination**, so claiming to be someone else's CMS
    just asks that CMS for a ticket it never issued. Only this response, over a
@@ -114,16 +119,18 @@ How a request is authenticated with no secret in it:
    and `cmsUrl` while preserving operator-managed `signKey`, `publicBaseUrl`,
    and `vars`.
 
-`tenantVars` is an optional manifest/handler declaration for plugin environment
-variable names that should be copied into a newly enrolled record's `vars`.
-When the request comes from the CMS, the host's validated manifest declaration
-is sent as `tenant_vars`, so the handler does not need to duplicate the list.
-The handler may still pass `tenantVars` for a fixed declaration or a caller
-outside the CMS. Only non-empty string values are copied, and existing tenant
-values win during rotation. This is useful for deployment-wide defaults such as
-GitHub App identity values, while still allowing a tenant-specific KV override.
+`tenantVars` in the manifest names the settings a tenant may override. They are
+never copied from the plugin's own environment: `tenantClientEnv()` falls back
+to that environment for any setting a tenant has not overridden. An
+administrator sets an override from the CMS, through the endpoint below.
 Connection fields such as `CMS_URL` and `PLUGIN_SECRET` are reserved and
 ignored.
+
+**List your CMS origins.** Only origins in `TENANT_ENROLL_ORIGINS` (or
+`allowOrigins`) can become new tenants. Without a list, a CMS that is already a
+tenant can still rotate its secret, and no other can join. A tenant uses your
+plugin's own accounts for anything it has not overridden, so list only sites you
+run.
 
 ### Authenticated tenant variable configuration
 
@@ -141,15 +148,17 @@ if (path === '/__plugin/tenants/config') {
 ```
 
 The endpoint requires both `x-cms-tenant` and the matching `x-plugin-secret`
-for the same KV tenant record. `GET` returns only the declared variables:
+for the same KV tenant record. Values may be credentials, so they are
+write-only: `GET` returns each declared name blank and lists the ones that hold
+a value.
 
 ```json
-{ "ok": true, "tenant": "https://cms.example.com", "vars": { "EMAIL_FROM": "" } }
+{ "ok": true, "tenant": "https://cms.example.com", "vars": { "EMAIL_FROM": "", "APP_SECRET": "" }, "configured": ["APP_SECRET"] }
 ```
 
 `PUT` accepts a partial update in the form `{ "vars": { "EMAIL_FROM":
-"events@example.com", "SIGN_KEY": null } }`. `null` (and the CMS form's blank
-value) removes a variable. Undeclared variables and connection fields are never
+"events@example.com" }, "clear": ["APP_SECRET"] }`. A blank or `null` value keeps
+what is stored; only `clear` removes a variable. Undeclared variables and connection fields are never
 changed, and the endpoint refuses the legacy `CMS_URL`/`PLUGIN_SECRET`
 fallback because it has no KV record to edit.
 
@@ -161,7 +170,7 @@ per-isolate throttle bounds the rate. Options tighten it further:
 | option / env | default | effect |
 | --- | --- | --- |
 | `pluginId` | — | required; a mismatched `plugin_id` is refused before any callback |
-| `allowOrigins` / `TENANT_ENROLL_ORIGINS` | none | hard allowlist of CMS origins |
+| `allowOrigins` / `TENANT_ENROLL_ORIGINS` | none | CMS origins that may enroll; with none, no new tenant can |
 | `allowNew` | `true` | `false` freezes the tenant set but still accepts rotations |
 | `allowRotate` | `true` | `false` refuses re-enrollment of a known tenant |
 | `maxTenants` | `100` | cap on KV tenant records |
